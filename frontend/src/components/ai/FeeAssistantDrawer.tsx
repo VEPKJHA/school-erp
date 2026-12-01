@@ -38,11 +38,11 @@ interface DisplayMessage {
 }
 
 const QUICK_PROMPTS = [
+  'What is the total paid fee amount collected till date?',
+  'Show this month\'s fee collections by payment mode (Cash vs Online/UPI)',
   'Which students have pending fees for this month, and send them a reminder?',
   'Generate pending invoices for this month',
   'Show all students with overdue fees',
-  'Prepare fee reminder notifications for pending fee defaulters',
-  'What is our total outstanding fee balance this month?',
 ];
 
 export const FeeAssistantDrawer: React.FC<FeeAssistantDrawerProps> = ({
@@ -54,7 +54,7 @@ export const FeeAssistantDrawer: React.FC<FeeAssistantDrawerProps> = ({
       id: 'welcome-msg',
       role: 'assistant',
       content:
-        'Hello! I am EduCore AI Fee-Management Assistant. I can help you analyze outstanding fee dues, inspect defaulters, and draft reminder notification campaigns with human-in-the-loop approval. How can I help you today?',
+        'Hello! I am EduCore AI Fee-Management Assistant. I can help you track **collected / paid fee revenue** (total paid till date, daily or monthly collections, Cash vs Online/UPI breakdowns, and recent receipts) as well as analyze **pending fee dues**, inspect defaulters, generate monthly invoices, and draft reminder campaigns with human-in-the-loop approval. How can I help you today?',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);

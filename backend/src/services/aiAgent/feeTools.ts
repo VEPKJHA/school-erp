@@ -104,6 +104,87 @@ export const prepareMonthlyInvoicesDeclaration: FunctionDeclaration = {
   },
 };
 
+/**
+ * Tool 4: getFeeCollectionSummary
+ * Read-only financial analytics tool strictly scoped to tenantId.
+ * Aggregates verified fee payments (FeePayment with status = SUCCESS) and compares against
+ * invoiced / pending totals from FeeInvoice.
+ */
+export const getFeeCollectionSummaryDeclaration: FunctionDeclaration = {
+  name: 'getFeeCollectionSummary',
+  description:
+    'Retrieves verified collected / paid fee amounts, receipt counts, payment mode breakdown (CASH, ONLINE, UPI, BANK_TRANSFER, CHEQUE, CARD), top 5 recent receipts, and comparison against total invoiced and pending balances for the current school institution. Use this whenever asked about total paid amount till date, collections today/this month, fee revenue, cash vs online collections, or recent fee receipts.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      period: {
+        type: Type.STRING,
+        enum: ['ALL_TIME', 'THIS_MONTH', 'TODAY', 'CUSTOM'],
+        description:
+          'Collection period filter: ALL_TIME (default, total paid till date), THIS_MONTH (current calendar month), TODAY (current day), or CUSTOM (when startDate/endDate are specified).',
+      },
+      startDate: {
+        type: Type.STRING,
+        description: 'Optional ISO start date string (YYYY-MM-DD) for CUSTOM date range filtering.',
+      },
+      endDate: {
+        type: Type.STRING,
+        description: 'Optional ISO end date string (YYYY-MM-DD) for CUSTOM date range filtering.',
+      },
+      classId: {
+        type: Type.STRING,
+        description: 'Optional Class ID or class name (e.g. "Class 1") to filter fee collections by class.',
+      },
+    },
+    required: [],
+  },
+};
+
+export interface FeeCollectionSummaryResult {
+  success: boolean;
+  period: 'ALL_TIME' | 'THIS_MONTH' | 'TODAY' | 'CUSTOM';
+  periodLabel: string;
+  dateRange: {
+    startDate: string | null;
+    endDate: string | null;
+  };
+  classFilter: string | null;
+  totalCollectedAmount: number;
+  totalCollectedAmountFormatted: string;
+  totalReceiptsCount: number;
+  breakdownByPaymentMode: Array<{
+    paymentMode: string;
+    receiptsCount: number;
+    amount: number;
+    formattedAmount: string;
+    percentage: number;
+  }>;
+  recentReceipts: Array<{
+    receiptNumber: string;
+    studentName: string;
+    admissionNumber: string;
+    className: string;
+    amount: number;
+    formattedAmount: string;
+    paymentMode: string;
+    paymentDate: string;
+    invoiceNumber: string;
+  }>;
+  totalInvoicedAmount: number;
+  totalInvoicedAmountFormatted: string;
+  totalPendingBalance: number;
+  totalPendingBalanceFormatted: string;
+  collectionRatePercent: number;
+}
+
+function formatINR(amount: number): string {
+  const rounded = Math.round((Number(amount) || 0) * 100) / 100;
+  return `₹${rounded.toLocaleString('en-IN', {
+    minimumFractionDigits: Number.isInteger(rounded) ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 export interface StudentPendingFeeItem {
   studentId: string;
   studentName: string;
@@ -686,5 +767,267 @@ export async function executePrepareMonthlyInvoices(
       parentContact: s.parentContact,
       pendingAmount: s.pendingAmount,
     })),
+  };
+}
+
+/**
+ * Tool Execution: getFeeCollectionSummary
+ * Strictly scoped by schoolId (tenantId) — aggregates verified FeePayment receipts (status = SUCCESS)
+ * and compares against FeeInvoice totals (totalInvoicedAmount & totalPendingBalance).
+ */
+export async function executeGetFeeCollectionSummary(
+  tenantId: string,
+  args: {
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    classId?: string;
+  } = {}
+): Promise<FeeCollectionSummaryResult> {
+  if (!tenantId) {
+    throw new Error('Tenant context missing: schoolId is required for fee collection summary.');
+  }
+
+  const now = new Date();
+  let normalizedPeriod: 'ALL_TIME' | 'THIS_MONTH' | 'TODAY' | 'CUSTOM' = 'ALL_TIME';
+
+  const rawPeriod = (args.period || '').trim().toUpperCase();
+  if (rawPeriod === 'TODAY' || rawPeriod === 'THIS_MONTH' || rawPeriod === 'ALL_TIME' || rawPeriod === 'CUSTOM') {
+    normalizedPeriod = rawPeriod;
+  } else if (args.startDate || args.endDate) {
+    normalizedPeriod = 'CUSTOM';
+  }
+
+  // If caller explicitly supplied startDate or endDate alongside default period, switch to CUSTOM
+  if ((args.startDate || args.endDate) && normalizedPeriod === 'ALL_TIME') {
+    normalizedPeriod = 'CUSTOM';
+  }
+
+  let rangeStart: Date | null = null;
+  let rangeEnd: Date | null = null;
+  let periodLabel = 'All Time (Till Date)';
+
+  if (normalizedPeriod === 'TODAY') {
+    rangeStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    rangeEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    periodLabel = `Today (${now.toISOString().split('T')[0]})`;
+  } else if (normalizedPeriod === 'THIS_MONTH') {
+    rangeStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    rangeEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    periodLabel = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  } else if (normalizedPeriod === 'CUSTOM') {
+    if (args.startDate) {
+      const parsedStart = new Date(args.startDate);
+      if (!isNaN(parsedStart.getTime())) {
+        rangeStart = new Date(
+          parsedStart.getFullYear(),
+          parsedStart.getMonth(),
+          parsedStart.getDate(),
+          0,
+          0,
+          0,
+          0
+        );
+      }
+    }
+    if (args.endDate) {
+      const parsedEnd = new Date(args.endDate);
+      if (!isNaN(parsedEnd.getTime())) {
+        rangeEnd = new Date(
+          parsedEnd.getFullYear(),
+          parsedEnd.getMonth(),
+          parsedEnd.getDate(),
+          23,
+          59,
+          59,
+          999
+        );
+      }
+    }
+    const startLabel = rangeStart ? rangeStart.toISOString().split('T')[0] : 'Start';
+    const endLabel = rangeEnd ? rangeEnd.toISOString().split('T')[0] : 'Today';
+    periodLabel = `${startLabel} to ${endLabel}`;
+  }
+
+  // Optional class filter resolution (supports exact Class ID or Class Name scoped strictly to tenantId)
+  let resolvedClassId: string | undefined;
+  let classFilterLabel: string | null = null;
+
+  if (args.classId && String(args.classId).trim()) {
+    const rawClass = String(args.classId).trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawClass);
+    if (isUuid) {
+      const matchedClass = await prisma.class.findFirst({
+        where: { id: rawClass, schoolId: tenantId },
+        select: { id: true, name: true },
+      });
+      resolvedClassId = matchedClass ? matchedClass.id : rawClass;
+      classFilterLabel = matchedClass ? matchedClass.name : rawClass;
+    } else {
+      const matchedClass = await prisma.class.findFirst({
+        where: {
+          schoolId: tenantId,
+          OR: [
+            { name: { equals: rawClass } },
+            { name: { contains: rawClass } },
+          ],
+        },
+        select: { id: true, name: true },
+      });
+      if (matchedClass) {
+        resolvedClassId = matchedClass.id;
+        classFilterLabel = matchedClass.name;
+      } else {
+        // Keep unmatchable filter so we don't accidentally return unrelated classes
+        resolvedClassId = rawClass;
+        classFilterLabel = rawClass;
+      }
+    }
+  }
+
+  // Build strict tenant-scoped FeePayment filter (verified SUCCESS receipts only)
+  const paymentWhere: any = {
+    schoolId: tenantId,
+    status: 'SUCCESS',
+  };
+
+  if (rangeStart || rangeEnd) {
+    paymentWhere.paymentDate = {};
+    if (rangeStart) paymentWhere.paymentDate.gte = rangeStart;
+    if (rangeEnd) paymentWhere.paymentDate.lte = rangeEnd;
+  }
+
+  if (resolvedClassId) {
+    paymentWhere.student = { classId: resolvedClassId };
+  }
+
+  // Build strict tenant-scoped FeeInvoice filter (non-cancelled invoices for comparison)
+  const invoiceWhere: any = {
+    schoolId: tenantId,
+    status: { not: 'CANCELLED' },
+  };
+
+  if (resolvedClassId) {
+    invoiceWhere.student = { classId: resolvedClassId };
+  }
+
+  const [payments, invoiceAggregate] = await Promise.all([
+    prisma.feePayment.findMany({
+      where: paymentWhere,
+      include: {
+        student: {
+          select: {
+            firstName: true,
+            lastName: true,
+            admissionNumber: true,
+            class: { select: { name: true } },
+            section: { select: { name: true } },
+          },
+        },
+        invoice: {
+          select: {
+            invoiceNumber: true,
+          },
+        },
+      },
+      orderBy: { paymentDate: 'desc' },
+    }),
+    prisma.feeInvoice.aggregate({
+      where: invoiceWhere,
+      _sum: {
+        totalAmount: true,
+        paidAmount: true,
+        balanceAmount: true,
+      },
+    }),
+  ]);
+
+  // Aggregate total collected & payment mode breakdown
+  let totalCollectedAmount = 0;
+  const modeAccumulator = new Map<string, { receiptsCount: number; amount: number }>();
+
+  for (const p of payments) {
+    const amt = Number(p.amount || 0);
+    totalCollectedAmount += amt;
+
+    const mode = p.paymentMode || 'CASH';
+    const current = modeAccumulator.get(mode) || { receiptsCount: 0, amount: 0 };
+    current.receiptsCount += 1;
+    current.amount += amt;
+    modeAccumulator.set(mode, current);
+  }
+
+  totalCollectedAmount = Math.round(totalCollectedAmount * 100) / 100;
+
+  const breakdownByPaymentMode = Array.from(modeAccumulator.entries())
+    .map(([paymentMode, stats]) => {
+      const roundedAmount = Math.round(stats.amount * 100) / 100;
+      const percentage =
+        totalCollectedAmount > 0
+          ? Math.round((roundedAmount / totalCollectedAmount) * 1000) / 10
+          : 0;
+      return {
+        paymentMode,
+        receiptsCount: stats.receiptsCount,
+        amount: roundedAmount,
+        formattedAmount: formatINR(roundedAmount),
+        percentage,
+      };
+    })
+    .sort((a, b) => b.amount - a.amount);
+
+  // Top 5 latest verified receipts
+  const recentReceipts = payments.slice(0, 5).map((p: any) => {
+    const amt = Math.round(Number(p.amount || 0) * 100) / 100;
+    const stu = p.student;
+    const studentName = stu ? `${stu.firstName} ${stu.lastName}`.trim() : 'Student';
+    const className = stu?.class?.name
+      ? `${stu.class.name}${stu.section?.name ? ` - ${stu.section.name}` : ''}`
+      : 'N/A';
+
+    return {
+      receiptNumber: p.receiptNumber,
+      studentName,
+      admissionNumber: stu?.admissionNumber || 'N/A',
+      className,
+      amount: amt,
+      formattedAmount: formatINR(amt),
+      paymentMode: p.paymentMode || 'CASH',
+      paymentDate: p.paymentDate ? new Date(p.paymentDate).toISOString().split('T')[0] : 'N/A',
+      invoiceNumber: p.invoice?.invoiceNumber || 'N/A',
+    };
+  });
+
+  const totalInvoicedAmount =
+    Math.round(Number(invoiceAggregate?._sum?.totalAmount || 0) * 100) / 100;
+  const totalPendingBalance =
+    Math.round(Number(invoiceAggregate?._sum?.balanceAmount || 0) * 100) / 100;
+  const totalInvoicePaid =
+    Math.round(Number(invoiceAggregate?._sum?.paidAmount || 0) * 100) / 100;
+
+  const collectionRatePercent =
+    totalInvoicedAmount > 0
+      ? Math.round(((normalizedPeriod === 'ALL_TIME' ? totalCollectedAmount || totalInvoicePaid : totalCollectedAmount) / totalInvoicedAmount) * 1000) / 10
+      : 0;
+
+  return {
+    success: true,
+    period: normalizedPeriod,
+    periodLabel,
+    dateRange: {
+      startDate: rangeStart ? rangeStart.toISOString().split('T')[0] : null,
+      endDate: rangeEnd ? rangeEnd.toISOString().split('T')[0] : null,
+    },
+    classFilter: classFilterLabel,
+    totalCollectedAmount,
+    totalCollectedAmountFormatted: formatINR(totalCollectedAmount),
+    totalReceiptsCount: payments.length,
+    breakdownByPaymentMode,
+    recentReceipts,
+    totalInvoicedAmount,
+    totalInvoicedAmountFormatted: formatINR(totalInvoicedAmount),
+    totalPendingBalance,
+    totalPendingBalanceFormatted: formatINR(totalPendingBalance),
+    collectionRatePercent,
   };
 }

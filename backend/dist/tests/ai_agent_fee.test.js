@@ -183,5 +183,76 @@ const feeTools_1 = require("../services/aiAgent/feeTools");
             data: { status: 'APPROVED' },
         }));
     });
+    (0, vitest_1.it)('Strict Multi-Tenant Tool Execution: getFeeCollectionSummary aggregates verified receipts and scopes by schoolId', async () => {
+        const mockPayments = [
+            {
+                id: 'pay-1',
+                schoolId: schoolAlphaId,
+                receiptNumber: 'REC/2026/000002',
+                paymentDate: new Date('2026-11-18T10:00:00Z'),
+                amount: 4500,
+                paymentMode: 'UPI',
+                status: 'SUCCESS',
+                student: {
+                    firstName: 'Raghav',
+                    lastName: 'Raj',
+                    admissionNumber: 'ADM/2026/000003',
+                    class: { name: 'Class 1' },
+                    section: { name: 'A' },
+                },
+                invoice: { invoiceNumber: 'INV/2026/000002' },
+            },
+            {
+                id: 'pay-2',
+                schoolId: schoolAlphaId,
+                receiptNumber: 'REC/2026/000001',
+                paymentDate: new Date('2026-11-10T09:00:00Z'),
+                amount: 3000,
+                paymentMode: 'CASH',
+                status: 'SUCCESS',
+                student: {
+                    firstName: 'Jayash',
+                    lastName: 'BhartDwaj',
+                    admissionNumber: 'ADM/2026/000005',
+                    class: { name: 'Class 1' },
+                    section: { name: 'A' },
+                },
+                invoice: { invoiceNumber: 'INV/2026/000001' },
+            },
+        ];
+        vitest_1.vi.spyOn(prisma_1.prisma.feePayment, 'findMany').mockResolvedValue(mockPayments);
+        vitest_1.vi.spyOn(prisma_1.prisma.feeInvoice, 'aggregate').mockResolvedValue({
+            _sum: {
+                totalAmount: 10000,
+                paidAmount: 7500,
+                balanceAmount: 2500,
+            },
+        });
+        const result = await (0, feeTools_1.executeGetFeeCollectionSummary)(schoolAlphaId, { period: 'ALL_TIME' });
+        (0, vitest_1.expect)(prisma_1.prisma.feePayment.findMany).toHaveBeenCalledWith(vitest_1.expect.objectContaining({
+            where: vitest_1.expect.objectContaining({
+                schoolId: schoolAlphaId,
+                status: 'SUCCESS',
+            }),
+        }));
+        (0, vitest_1.expect)(prisma_1.prisma.feeInvoice.aggregate).toHaveBeenCalledWith(vitest_1.expect.objectContaining({
+            where: vitest_1.expect.objectContaining({
+                schoolId: schoolAlphaId,
+            }),
+        }));
+        (0, vitest_1.expect)(result.success).toBe(true);
+        (0, vitest_1.expect)(result.period).toBe('ALL_TIME');
+        (0, vitest_1.expect)(result.totalCollectedAmount).toBe(7500);
+        (0, vitest_1.expect)(result.totalCollectedAmountFormatted).toBe('₹7,500');
+        (0, vitest_1.expect)(result.totalReceiptsCount).toBe(2);
+        (0, vitest_1.expect)(result.breakdownByPaymentMode).toHaveLength(2);
+        (0, vitest_1.expect)(result.breakdownByPaymentMode[0].paymentMode).toBe('UPI');
+        (0, vitest_1.expect)(result.breakdownByPaymentMode[0].amount).toBe(4500);
+        (0, vitest_1.expect)(result.recentReceipts).toHaveLength(2);
+        (0, vitest_1.expect)(result.recentReceipts[0].receiptNumber).toBe('REC/2026/000002');
+        (0, vitest_1.expect)(result.totalInvoicedAmount).toBe(10000);
+        (0, vitest_1.expect)(result.totalPendingBalance).toBe(2500);
+        (0, vitest_1.expect)(result.collectionRatePercent).toBe(75);
+    });
 });
 //# sourceMappingURL=ai_agent_fee.test.js.map

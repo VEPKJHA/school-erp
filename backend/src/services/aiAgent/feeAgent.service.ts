@@ -6,9 +6,11 @@ import { FeeService } from '../fee.service';
 import { getFeeReminderQueue } from '../queue.service';
 import {
   getPendingFeesDeclaration,
+  getFeeCollectionSummaryDeclaration,
   prepareFeeRemindersDeclaration,
   prepareMonthlyInvoicesDeclaration,
   executeGetPendingFees,
+  executeGetFeeCollectionSummary,
   executePrepareFeeReminders,
   executePrepareMonthlyInvoices,
 } from './feeTools';
@@ -183,6 +185,32 @@ export class FeeAgentService {
         }
 
         sections.push(section);
+      } else if (res.tool === 'getFeeCollectionSummary' && res.data) {
+        const d = res.data;
+        let section = `### 💰 Fee Collection Summary (${d.periodLabel || 'All Time'})\n\n`;
+        section += `- **Total Collected (Paid):** **${d.totalCollectedAmountFormatted || `₹${Number(d.totalCollectedAmount || 0).toLocaleString('en-IN')}`}** across **${d.totalReceiptsCount || 0} receipt(s)**\n`;
+        section += `- **Total Invoiced:** ${d.totalInvoicedAmountFormatted || `₹${Number(d.totalInvoicedAmount || 0).toLocaleString('en-IN')}`}\n`;
+        section += `- **Total Pending Balance:** ${d.totalPendingBalanceFormatted || `₹${Number(d.totalPendingBalance || 0).toLocaleString('en-IN')}`}\n`;
+
+        if (d.breakdownByPaymentMode && d.breakdownByPaymentMode.length > 0) {
+          section += `\n#### Breakdown by Payment Mode\n`;
+          section += `| Payment Mode | Receipts | Collected Amount | Share |\n`;
+          section += `| :--- | :--- | :--- | :--- |\n`;
+          for (const m of d.breakdownByPaymentMode) {
+            section += `| **${m.paymentMode}** | ${m.receiptsCount} | ${m.formattedAmount} | ${m.percentage}% |\n`;
+          }
+        }
+
+        if (d.recentReceipts && d.recentReceipts.length > 0) {
+          section += `\n#### Recent Verified Receipts\n`;
+          section += `| Receipt # | Student | Mode | Amount | Date |\n`;
+          section += `| :--- | :--- | :--- | :--- | :--- |\n`;
+          for (const r of d.recentReceipts) {
+            section += `| \`${r.receiptNumber}\` | **${r.studentName}** (${r.className}) | ${r.paymentMode} | ${r.formattedAmount} | ${r.paymentDate} |\n`;
+          }
+        }
+
+        sections.push(section);
       } else if (res.tool === 'prepareMonthlyInvoices' && res.data) {
         sections.push(res.data.summary || `Draft invoices prepared for ${res.data.studentCount} student(s) totaling ₹${res.data.totalAmount?.toLocaleString('en-IN')}. Awaiting your confirmation.`);
       } else if (res.tool === 'prepareFeeReminders' && res.data) {
@@ -216,8 +244,10 @@ export class FeeAgentService {
     const ai = this.getGeminiClient();
 
     // System instruction strictly establishing role, tenant isolation, and HITL gate
-    const systemInstruction = `You are EduCore AI Fee-Management Assistant, an enterprise-grade agent embedded within the school ERP.
-Your role is to assist School Administrators and Finance Managers in inspecting fee dues, understanding unpaid balances, and preparing fee reminder campaigns.
+    const systemInstruction = `You are EduCore AI Fee-Management Assistant, an enterprise-grade financial assistant embedded within the school ERP.
+Your role is to assist School Administrators, Principals, and Accountants in analyzing BOTH:
+- **Collected / Paid Fee Revenue:** total paid amounts till date, daily/monthly/custom-period collections, payment mode breakdowns (Cash, UPI, Online, Bank Transfer, Cheque, Card), and recent fee receipts.
+- **Pending Dues & Fee Operations:** unpaid/overdue balances, student defaulters, monthly invoice generation, and parent reminder campaigns.
 
 STRICT OPERATIONAL RULES:
 1. TENANT GUARDRAIL: You are operating within tenantId: "${tenantId}". You must never attempt to access or reveal data from any other school.
@@ -227,14 +257,16 @@ STRICT OPERATIONAL RULES:
    - When the user asks to "generate invoices", "bill students for this month", "create fees", or similar actions, you MUST use the \`prepareMonthlyInvoices\` tool. It detects existing invoices to prevent duplicates and stages a pending action.
    - Explain clearly to the admin that the action proposal has been staged and requires their explicit review and one-click approval before execution.
 3. DATA RETRIEVAL:
-   - When asked about pending fees, defaulters, dues for this month or a specific class, call the \`getPendingFees\` tool.
-   - Summarize the results clearly with student counts, total pending amounts, and actionable advice.
-4. Tone: Professional, courteous, precise, and financially accurate. Currency amounts are in Indian Rupees (₹).`;
+   - When asked about **paid amounts, total collected till date, revenue, collections today/this month/custom dates, Cash vs Online/UPI breakdown, or recent fee receipts**, you MUST call the \`getFeeCollectionSummary\` tool (use \`period: "ALL_TIME"\` for "till date" / overall totals, \`"THIS_MONTH"\` for this month, \`"TODAY"\` for today, or \`"CUSTOM"\` with \`startDate\`/\`endDate\`).
+   - When asked about **pending fees, defaulters, unpaid dues for this month or a specific class**, call the \`getPendingFees\` tool.
+   - Summarize results cleanly with formatted Indian Rupee figures (₹), concise breakdowns (tables or bullet points), receipt counts, and invoiced vs. pending comparisons where relevant.
+4. Tone: Professional, courteous, precise, and financially accurate. Always format currency amounts in Indian Rupees (₹).`;
 
     // Tools definition with Google Gemini SDK
     const tools = [
       {
         functionDeclarations: [
+          getFeeCollectionSummaryDeclaration,
           getPendingFeesDeclaration,
           prepareFeeRemindersDeclaration,
           prepareMonthlyInvoicesDeclaration,
@@ -288,6 +320,9 @@ STRICT OPERATIONAL RULES:
           if (callName === 'getPendingFees') {
             toolOutput = await executeGetPendingFees(tenantId, callArgs);
             toolResultsAcc.push({ tool: 'getPendingFees', data: toolOutput });
+          } else if (callName === 'getFeeCollectionSummary') {
+            toolOutput = await executeGetFeeCollectionSummary(tenantId, callArgs);
+            toolResultsAcc.push({ tool: 'getFeeCollectionSummary', data: toolOutput });
           } else if (callName === 'prepareFeeReminders') {
             toolOutput = await executePrepareFeeReminders(tenantId, userId, callArgs);
             toolResultsAcc.push({ tool: 'prepareFeeReminders', data: toolOutput });
